@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.20)
 
 # DemoApp - Demo Application for genUp4win
 project(DemoApp VERSION 1.0.0 LANGUAGES CXX)
@@ -31,7 +31,10 @@ add_executable(DemoApp WIN32
 target_precompile_headers(DemoApp PRIVATE pch.h)
 
 # Preprocessor definitions
+# GENUP4WIN_NO_AUTOLINK turns off the #pragma comment(lib, ...) in DemoApp.cpp, which points to the output
+# folder of the Visual Studio solution. Here CMake links genUp4win (see target_link_libraries below).
 target_compile_definitions(DemoApp PRIVATE
+    GENUP4WIN_NO_AUTOLINK
     _WINDOWS
     $<$<CONFIG:Debug>:_DEBUG>
     $<$<CONFIG:Release>:NDEBUG>

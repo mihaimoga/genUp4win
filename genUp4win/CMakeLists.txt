@@ -1,7 +1,7 @@
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.20)
 
 # genUp4win - Generic Updater Library
-project(genUp4win VERSION 1.0.0 LANGUAGES CXX)
+project(genUp4win VERSION 3.04 LANGUAGES CXX)
 
 # Source files
 set(HEADER_FILES
@@ -36,6 +36,8 @@ add_library(genUp4win SHARED
 target_precompile_headers(genUp4win PRIVATE ../pch.h)
 
 # Preprocessor definitions
+# GENUP4WIN_EXPORTS makes genUp4win.h export the API with __declspec(dllexport). Do not use
+# CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS: together with the precompiled header it exports a bogus symbol and the link fails.
 target_compile_definitions(genUp4win PRIVATE
     GENUP4WIN_EXPORTS
     _WINDOWS

@@ -33,6 +33,7 @@ SOFTWARE. */
 
 #define GENUP4WIN_EXPORTS
 #include "../genUp4win.h"
+#ifndef GENUP4WIN_NO_AUTOLINK // defined by the CMake build, which links genUp4win.lib itself
 #if _WIN64
 #ifdef _DEBUG
 #pragma comment(lib, "../x64/Debug/genUp4win.lib")
@@ -44,6 +45,7 @@ SOFTWARE. */
 #pragma comment(lib, "../Debug/genUp4win.lib")
 #else
 #pragma comment(lib, "../Release/genUp4win.lib")
+#endif
 #endif
 #endif
 

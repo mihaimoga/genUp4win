@@ -6,7 +6,7 @@ import os
 
 class GenericUpdaterConan(ConanFile):
     name = "genericupdater"
-    version = "3.03"
+    version = "3.04"
     license = "MIT"
     author = "Stefan-Mihai MOGA"
     url = "https://github.com/mihaimoga/genUp4win"

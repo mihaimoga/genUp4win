@@ -11,16 +11,16 @@ This is a Windows C++23 solution for `genUp4win`, a shared updater library, and 
 
 ## Build
 
-Requirements: CMake 3.15+, a C++23-capable compiler, and the Windows SDK.
+Requirements: CMake 3.20+ (4.2+ for the "Visual Studio 18 2026" generator), a C++23-capable compiler, and the Windows SDK.
 
 Configure and build from the repository root:
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022"
+cmake -S . -B build -G "Visual Studio 18 2026"
 cmake --build build --config Debug
 ```
 
-Use `Release` instead of `Debug` for an optimized build. CMake target definitions enable Unicode and build `genUp4win` as a Windows DLL; `DemoApp` links against that target.
+Use `Release` instead of `Debug` for an optimized build. CMake target definitions enable Unicode and build `genUp4win` as a Windows DLL; `DemoApp` links against that target. `genUp4win.dll` and `DemoApp.exe` are written together to `build/bin/<config>`.
 
 ## Code Conventions
 
@@ -36,6 +36,9 @@ Use `Release` instead of `Debug` for an optimized build. CMake target definition
 - When adding or removing source, header, or `.rc` files, update the appropriate target list in `genUp4win/CMakeLists.txt` or `DemoApp/CMakeLists.txt`.
 - Retain `target_precompile_headers` configuration when reorganizing target sources.
 - Keep resource identifiers and generated resource headers consistent with their `.rc` files.
+- Do not set `CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS`: the API is exported through `GENUP4WIN_EXPORTS` and `__declspec(dllexport)`, and exporting all symbols breaks the link together with the precompiled header.
+- `DemoApp.cpp` has `#pragma comment(lib, ...)` lines for the Visual Studio solution. The CMake target defines `GENUP4WIN_NO_AUTOLINK` and links `genUp4win` itself; keep both builds working.
+- Keep `genUp4win.dll` and `DemoApp.exe` in the same output folder (`CMAKE_RUNTIME_OUTPUT_DIRECTORY` in the root `CMakeLists.txt`), so that `DemoApp` finds the DLL.
 
 ## Validation
 
