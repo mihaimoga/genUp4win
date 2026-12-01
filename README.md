@@ -115,11 +115,11 @@ Web Server ->> PC(Client): Download Installation file
 *genUp4win* is called by your program, for example from a *Check for updates* menu item or at startup. In detail, `CheckForUpdates` does the following:
 
 1. Reads the `ProductName` and `ProductVersion` strings from the executable that you pass to it.
-2. Downloads the configuration file to a temporary file and reads the `Version`, `Download` and `Checksum` entries from the section named after the product.
+2. Downloads the configuration file to a temporary file, reads the `Version`, `Download` and `Checksum` entries from the section named after the product, and deletes the temporary file again.
 3. Compares the published `Version` with the local `ProductVersion`. If they are the same, it stops and returns `false`.
 4. Downloads the installer to a temporary file and reports the progress through the callback.
-5. Calculates the SHA-256 checksum of the downloaded file and compares it with the published one (unless the published checksum is empty). If they differ, it reports an error, plays the system error sound and returns `false` without running anything.
-6. Runs the downloaded installer (by default an **msi**, see [Known limitations](#known-limitations)) through the Windows shell and returns `true`. If Windows cannot start it, it reports an error and returns `false`.
+5. Calculates the SHA-256 checksum of the downloaded file and compares it with the published one (unless the published checksum is empty). If they differ, it reports an error, plays the system error sound, deletes the downloaded file and returns `false` without running anything.
+6. Runs the downloaded installer (by default an **msi**, see [Known limitations](#known-limitations)) through the Windows shell and returns `true`. The installer is the one temporary file that is not deleted at this point, because the installation still needs it after your program has quit. If Windows cannot start it, it reports an error, deletes the installer and returns `false`.
 
 ## The configuration file
 The configuration file is the XML file, hosted on your web server, that describes the latest release of your product. `WriteConfigFile` creates it and `CheckForUpdates` reads it. The example in [step 2](#step-2-generate-the-configuration-file) shows its structure: a root `<xml>` element that contains one section named after your **Product Name**.
@@ -169,7 +169,7 @@ bool CheckForUpdates(const std::wstring& strFilePath,
                      const std::wstring& strConfigURL,
                      fnCallback callback = StatusCallback);
 ```
-Checks whether a different version has been published and, if so, downloads, verifies and starts the installer (the steps are listed in [How does it work?](#how-does-it-work)).
+Checks whether a different version has been published and, if so, downloads, verifies and starts the installer (the steps are listed in [How does it work?](#how-does-it-work)). The temporary files are deleted again before it returns, except for the installer that was started (see [Known limitations](#known-limitations)).
 - `strFilePath`: the full path of your executable. Its `ProductName` and `ProductVersion` strings identify your product and its current version.
 - `strConfigURL`: the URL of the configuration file.
 - **Returns** `true` when an update was downloaded, verified and handed over to Windows to run. Returns `false` when there is nothing to update, or when an error occurred (most errors are also reported through the callback).
@@ -194,7 +194,7 @@ bool ReadConfigFile(const std::wstring& strConfigURL,
                     std::wstring& strChecksum,
                     fnCallback ParentCallback);
 ```
-The building block that `CheckForUpdates` uses: it downloads the configuration file to a temporary file and returns the three entries of the section named `strProductName`. Use it when you want your own update flow, for example to show the published version before you ask your users to update. Unlike the other functions, the callback has no default value: pass `StatusCallback` or your own function.
+The building block that `CheckForUpdates` uses: it downloads the configuration file to a temporary file, returns the three entries of the section named `strProductName` and deletes the temporary file again. Use it when you want your own update flow, for example to show the published version before you ask your users to update. Unlike the other functions, the callback has no default value: pass `StatusCallback` or your own function.
 - **Returns** `true` when the file was downloaded and read. Returns `false` otherwise, and then the output parameters may be only partly filled.
 
 ### GetAppSettingsFilePath
@@ -301,7 +301,7 @@ The repository also contains a Conan recipe (`conanfile.py`) that wraps the CMak
 
 ## DemoApp
 `DemoApp` is a minimal Win32 application that shows the whole flow:
-- **At startup** it calls `WriteConfigFile` for its own executable, which writes `%USERPROFILE%\genUp4win.xml`. It also downloads the installer from the URL in `DemoApp.cpp` to calculate its checksum, so expect some network traffic and a temporary `GUP*.msi` file. This is for demonstration only: in your product, generate the configuration file as part of your release process instead.
+- **At startup** it calls `WriteConfigFile` for its own executable, which writes `%USERPROFILE%\genUp4win.xml`. It also downloads the installer from the URL in `DemoApp.cpp` to calculate its checksum, so expect some network traffic and, for a moment, a temporary `GUP*.msi` file. This is for demonstration only: in your product, generate the configuration file as part of your release process instead.
 - **File > Check for updates...** opens a dialog and starts a worker thread that calls `CheckForUpdates`. The callback shows each message in the dialog and writes the download percentage to the debugger output.
 - A timer polls the worker thread. When an update was found and started, the dialog closes and `DemoApp` quits, so that the installer can replace the application. Otherwise the dialog stays open until you close it.
 
@@ -337,7 +337,7 @@ To report a vulnerability, follow [SECURITY.md](SECURITY.md): do not open a publ
 - **The installer is saved as an msi.** The downloaded installer gets the extension defined by `DEFAULT_EXTENSION` in `pch.h` (`.msi`), whatever the download URL ends with. See [Integrating genUp4win into your application](#integrating-genup4win-into-your-application) for **exe** installers.
 - **The functions block.** They return only when they have finished, download included, and they call your callback on the calling thread. Use a worker thread in programs with a user interface.
 - **COM must not be multithreaded on the calling thread.** The functions call `CoInitialize` (apartment-threaded) and never `CoUninitialize`. A thread that has already initialized COM as multithreaded fails with `Cannot change thread mode after it is set.`
-- **Temporary files are not deleted.** The downloaded configuration file and installer (including the copy that `WriteConfigFile` downloads to calculate the checksum) stay in the temporary folder as `GUP*.xml` and `GUP*.msi` files, next to the `GUP*.tmp` placeholders. Delete them yourself if that matters to you.
+- **The installer that was started stays in the temporary folder for a while.** The library deletes its temporary files (the `GUP*.tmp` placeholders and the downloaded `GUP*.xml` and `GUP*.msi` files) as soon as it has used them, also when an error occurs. The one exception is the installer that `CheckForUpdates` has started: your program has to quit, and Windows Installer still needs that file. The next call of any function of the library deletes it, together with the files that older versions left behind, once it is no longer in use and has not been touched for about an hour. Only files named like `GUP` and up to four hexadecimal digits, with the extension `.tmp` (empty), `.xml` or `.msi`, are ever considered. The configuration file that `WriteConfigFile` writes to your user profile folder is not a temporary file, so the library leaves it alone.
 - **The header must be included once.** `genUp4win.h` needs `<windows.h>` before it, and it defines `StatusCallback` in the header itself: including it from two source files of the same program gives a duplicate symbol error.
 
 ## Troubleshooting

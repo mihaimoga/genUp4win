@@ -376,7 +376,215 @@ bool GetChecksumFromFile(const std::wstring& strFilePath, std::wstring& strCheck
 }
 
 /**
+ * @brief Temporary file that receives a download and is deleted again when the object goes out of scope.
+ *
+ * GetTempFileName creates an empty placeholder (GUPxxxx.tmp) to reserve a unique name. The download is written to
+ * a file with the same name and the wanted extension (GUPxxxx.msi, GUPxxxx.xml). The destructor deletes both files,
+ * so that no way out of the function that downloads (return, exception) can leave them in the temporary folder.
+ *
+ * Only an installer that was started cannot be deleted by the function that started it: the program has to quit
+ * for the installation, and Windows Installer needs the file until the installation is done. The next object that
+ * is created removes such leftovers, and the files that older versions of the library never deleted, as soon as
+ * they are no longer in use and have not been touched for a while.
+ */
+class CTempDownloadFile
+{
+private:
+	static constexpr LPCTSTR TEMP_PREFIX = _T("GUP");       ///< Prefix of the file names, followed by up to four hexadecimal digits
+	static constexpr int DELETE_ATTEMPTS = 5;                ///< How often to try to delete a file that is in use
+	static constexpr DWORD DELETE_DELAY = 100;               ///< Milliseconds to wait between two attempts to delete a file
+	static constexpr ULONGLONG STALE_AGE = 36000000000ULL;   ///< One hour, in units of 100 nanoseconds like FILETIME
+
+	CString m_strPlaceholder;   ///< Empty file that reserves the unique name (.tmp)
+	CString m_strDownload;      ///< File that receives the download (same name, other extension)
+	bool m_bKeepDownload;       ///< true if the download must survive this object
+
+	/**
+	 * @brief Deletes a file, also if an antivirus scanner holds it for a moment.
+	 * @param lpszFileName The file to delete.
+	 * @param nAttempts How often to try if the file is in use, with a short delay in between.
+	 * @return true if the file is gone, false if it could not be deleted (for example because it is still in use).
+	 */
+	static bool DeleteTempFile(LPCTSTR lpszFileName, int nAttempts)
+	{
+		for (int nAttempt = 0; nAttempt < nAttempts; nAttempt++)
+		{
+			if (nAttempt > 0)
+			{
+				Sleep(DELETE_DELAY);
+			}
+			if (DeleteFile(lpszFileName))
+			{
+				return true;
+			}
+
+			const DWORD nError = GetLastError();
+			if ((nError == ERROR_FILE_NOT_FOUND) || (nError == ERROR_PATH_NOT_FOUND))
+			{
+				return true; // Nothing left to delete
+			}
+			if (nError != ERROR_SHARING_VIOLATION)
+			{
+				break; // Waiting does not help
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @brief Converts a file time to a number of 100-nanosecond intervals.
+	 */
+	static ULONGLONG ToTicks(const FILETIME& pFileTime)
+	{
+		return (static_cast<ULONGLONG>(pFileTime.dwHighDateTime) << 32) | pFileTime.dwLowDateTime;
+	}
+
+	/**
+	 * @brief Checks if a file in the temporary folder is a leftover that is safe to delete.
+	 * @param pFindData The file that was found.
+	 * @param nNow The current time.
+	 * @return true if the file was created by this library and has not been touched for a while.
+	 */
+	static bool IsStale(const WIN32_FIND_DATA& pFindData, ULONGLONG nNow)
+	{
+		if ((pFindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+		{
+			return false;
+		}
+
+		// Same file name as GetTempFileName generates: the prefix and up to four hexadecimal digits
+		const std::filesystem::path strFileName{ pFindData.cFileName };
+		const std::wstring strStem = strFileName.stem().wstring();
+		const size_t nPrefix = _tcslen(TEMP_PREFIX);
+		if ((strStem.length() <= nPrefix) || (strStem.length() > nPrefix + 4) ||
+			(_wcsnicmp(strStem.c_str(), TEMP_PREFIX, nPrefix) != 0) ||
+			(strStem.find_first_not_of(L"0123456789ABCDEFabcdef", nPrefix) != std::wstring::npos))
+		{
+			return false;
+		}
+
+		// Same extensions as this library uses: the placeholder is always empty, the downloads never are
+		const std::wstring strExtension = strFileName.extension().wstring();
+		if (_wcsicmp(strExtension.c_str(), L".tmp") == 0)
+		{
+			if ((pFindData.nFileSizeHigh != 0) || (pFindData.nFileSizeLow != 0))
+			{
+				return false;
+			}
+		}
+		else if ((_wcsicmp(strExtension.c_str(), L".xml") != 0) && (_wcsicmp(strExtension.c_str(), DEFAULT_EXTENSION) != 0))
+		{
+			return false;
+		}
+
+		// A recent file may belong to a download that is just being made, or to an installer that is just starting
+		const ULONGLONG nCreated = ToTicks(pFindData.ftCreationTime);
+		const ULONGLONG nModified = ToTicks(pFindData.ftLastWriteTime);
+		const ULONGLONG nTouched = (nCreated > nModified) ? nCreated : nModified;
+		return (nNow > nTouched) && ((nNow - nTouched) >= STALE_AGE);
+	}
+
+	/**
+	 * @brief Deletes the leftovers of earlier runs from the temporary folder.
+	 * @param lpszTempPath The temporary folder, ending with a backslash.
+	 */
+	static void DeleteStale(LPCTSTR lpszTempPath)
+	{
+		FILETIME pNow = { 0, };
+		GetSystemTimeAsFileTime(&pNow);
+
+		WIN32_FIND_DATA pFindData = { 0, };
+		HANDLE hFind = FindFirstFile(CString(lpszTempPath) + TEMP_PREFIX + _T("*"), &pFindData);
+		if (hFind != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				if (IsStale(pFindData, ToTicks(pNow)))
+				{
+					// A file that is still in use cannot be deleted and is left for the next time
+					DeleteTempFile(CString(lpszTempPath) + pFindData.cFileName, 1);
+				}
+			} while (FindNextFile(hFind, &pFindData));
+			FindClose(hFind);
+		}
+	}
+
+public:
+	/**
+	 * @brief Deletes the leftovers of earlier runs, then reserves a unique file name in the temporary folder.
+	 * @param lpszExtension The extension (with the dot) of the file that receives the download.
+	 */
+	explicit CTempDownloadFile(LPCTSTR lpszExtension) : m_bKeepDownload(false)
+	{
+		TCHAR lpszTempPath[_MAX_PATH + 1] = { 0, };
+
+		// Get the system's temporary directory path
+		DWORD nLength = GetTempPath(_MAX_PATH, lpszTempPath);
+		if ((nLength > 0) && (nLength <= _MAX_PATH))
+		{
+			DeleteStale(lpszTempPath);
+
+			TCHAR lpszFilePath[_MAX_PATH + 1] = { 0, };
+
+			// Generate a unique temporary file name
+			if (GetTempFileName(lpszTempPath, TEMP_PREFIX, 0, lpszFilePath) > 0)
+			{
+				m_strPlaceholder = lpszFilePath;
+
+				// Change the extension from .tmp to the wanted one
+				std::filesystem::path strDownload{ lpszFilePath };
+				strDownload.replace_extension(lpszExtension);
+				m_strDownload = strDownload.c_str();
+			}
+		}
+	}
+
+	/**
+	 * @brief Deletes the placeholder and, unless it has to stay, the download.
+	 */
+	~CTempDownloadFile()
+	{
+		if (!m_bKeepDownload && !m_strDownload.IsEmpty())
+		{
+			DeleteTempFile(m_strDownload, DELETE_ATTEMPTS);
+		}
+		if (!m_strPlaceholder.IsEmpty())
+		{
+			DeleteTempFile(m_strPlaceholder, DELETE_ATTEMPTS);
+		}
+	}
+
+	CTempDownloadFile(const CTempDownloadFile&) = delete;
+	CTempDownloadFile& operator=(const CTempDownloadFile&) = delete;
+
+	/**
+	 * @brief Checks if a unique file name could be reserved.
+	 */
+	bool IsValid() const
+	{
+		return !m_strDownload.IsEmpty();
+	}
+
+	/**
+	 * @brief Gets the full path of the file that receives the download.
+	 */
+	const CString& GetFileName() const
+	{
+		return m_strDownload;
+	}
+
+	/**
+	 * @brief Keeps the download when this object goes out of scope. The placeholder is deleted anyway.
+	 */
+	void KeepDownload()
+	{
+		m_bKeepDownload = true;
+	}
+};
+
+/**
  * @brief Downloads a file from a URL and calculates its SHA256 checksum.
+ *        The downloaded file is only needed for the checksum, so it is deleted again before this function returns.
  * @param strURL The URL to download the file from.
  * @param strChecksum Output: receives the calculated checksum as a hexadecimal string.
  * @return true if the download and checksum calculation succeeded, false otherwise.
@@ -384,28 +592,16 @@ bool GetChecksumFromFile(const std::wstring& strFilePath, std::wstring& strCheck
 bool GetChecksumFromURL(const std::wstring strURL, std::wstring& strChecksum)
 {
 	HRESULT hResult = S_OK;
-	TCHAR lpszTempPath[_MAX_PATH + 1] = { 0, };
 
-	// Get the system's temporary directory path
-	DWORD nLength = GetTempPath(_MAX_PATH, lpszTempPath);
-	if (nLength > 0)
+	// Reserve a unique temporary file name with the default installer extension (.msi)
+	CTempDownloadFile pTempFile(DEFAULT_EXTENSION);
+	if (pTempFile.IsValid())
 	{
-		TCHAR lpszFilePath[_MAX_PATH + 1] = { 0, };
-
-		// Generate a unique temporary file name
-		nLength = GetTempFileName(lpszTempPath, L"GUP", 0, lpszFilePath);
-		if (nLength > 0)
+		// Download the file from the URL
+		if ((hResult = URLDownloadToFile(nullptr, strURL.c_str(), pTempFile.GetFileName(), 0, nullptr)) == S_OK)
 		{
-			// Change the extension from .tmp to .msi (or the default installer extension)
-			CString strFileName = lpszFilePath;
-			strFileName.Replace(_T(".tmp"), DEFAULT_EXTENSION);
-
-			// Download the file from the URL
-			if ((hResult = URLDownloadToFile(nullptr, strURL.c_str(), strFileName, 0, nullptr)) == S_OK)
-			{
-				// Calculate and return the checksum of the downloaded file
-				return GetChecksumFromFile(strFileName.GetString(), strChecksum);
-			}
+			// Calculate and return the checksum of the downloaded file
+			return GetChecksumFromFile(pTempFile.GetFileName().GetString(), strChecksum);
 		}
 	}
 
@@ -500,7 +696,7 @@ bool WriteConfigFile(const std::wstring& strFilePath, const std::wstring& strDow
 
 /**
  * @brief Downloads a configuration XML file from a URL, parses it for the latest version and download URL,
- *        and reports status via callback.
+ *        and reports status via callback. The downloaded file is temporary and deleted again before this function returns.
  * @param strConfigURL The URL to download the configuration file from.
  * @param strProductName The product name to look up in the XML.
  * @param strLatestVersion Output: receives the latest version string.
@@ -514,67 +710,58 @@ bool ReadConfigFile(const std::wstring& strConfigURL, const std::wstring& strPro
 	CString strStatusMessage;
 	HRESULT hResult = S_OK;
 	bool retVal = false;
-	TCHAR lpszTempPath[_MAX_PATH + 1] = { 0, };
 
-	// Get the system's temporary directory path
-	DWORD nLength = GetTempPath(_MAX_PATH, lpszTempPath);
-	if (nLength > 0)
+	// Reserve a unique temporary file name (.xml). The file is deleted again when this function returns,
+	// which is after the XML settings object below has released it.
+	CTempDownloadFile pTempFile(_T(".xml"));
+	if (pTempFile.IsValid())
 	{
-		TCHAR lpszFilePath[_MAX_PATH + 1] = { 0, };
+		const CString& strFileName = pTempFile.GetFileName();
 
-		// Generate a unique temporary file name
-		nLength = GetTempFileName(lpszTempPath, L"GUP", 0, lpszFilePath);
-		if (nLength > 0)
+		// Report connection status to the user
+		if (strStatusMessage.LoadString(IDS_CONNECTING))
 		{
-			// Change the extension from .tmp to .xml
-			CString strFileName = lpszFilePath;
-			strFileName.Replace(_T(".tmp"), _T(".xml"));
+			ParentCallback(GENUP4WIN_INPROGRESS, std::wstring(strStatusMessage), 0);
+		}
 
-			// Report connection status to the user
-			if (strStatusMessage.LoadString(IDS_CONNECTING))
+		// Download the configuration file from the URL
+		if ((hResult = URLDownloadToFile(nullptr, strConfigURL.c_str(), strFileName, 0, nullptr)) == S_OK)
+		{
+			try
 			{
-				ParentCallback(GENUP4WIN_INPROGRESS, std::wstring(strStatusMessage), 0);
-			}
-
-			// Download the configuration file from the URL
-			if ((hResult = URLDownloadToFile(nullptr, strConfigURL.c_str(), strFileName, 0, nullptr)) == S_OK)
-			{
-				try
+				// Initialize COM library for XML operations
+				const HRESULT hr{ CoInitialize(nullptr) };
+				if (FAILED(hr))
 				{
-					// Initialize COM library for XML operations
-					const HRESULT hr{ CoInitialize(nullptr) };
-					if (FAILED(hr))
-					{
-						// Report COM initialization failure
-						_com_error pError(hr);
-						LPCTSTR lpszErrorMessage = pError.ErrorMessage();
-						ParentCallback(GENUP4WIN_ERROR, lpszErrorMessage, 0);
-						return false;
-					}
-
-					// Parse XML configuration file for version, download URL, and checksum
-					CXMLAppSettings pAppSettings(std::wstring(strFileName), true, true);
-					strLatestVersion = pAppSettings.GetString(strProductName.c_str(), VERSION_ENTRY_ID);
-					strDownloadURL = pAppSettings.GetString(strProductName.c_str(), DOWNLOAD_ENTRY_ID);
-					strChecksum = pAppSettings.GetString(strProductName.c_str(), CHECKSUM_ENTRY_ID);
-					retVal = true;
-				}
-				catch (CAppSettingsException& pException)
-				{
-					// Handle XML parsing exceptions
-					const int nErrorLength = 0x100;
-					TCHAR lpszErrorMessage[nErrorLength] = { 0, };
-					pException.GetErrorMessage(lpszErrorMessage, nErrorLength);
+					// Report COM initialization failure
+					_com_error pError(hr);
+					LPCTSTR lpszErrorMessage = pError.ErrorMessage();
 					ParentCallback(GENUP4WIN_ERROR, lpszErrorMessage, 0);
+					return false;
 				}
+
+				// Parse XML configuration file for version, download URL, and checksum
+				CXMLAppSettings pAppSettings(std::wstring(strFileName), true, true);
+				strLatestVersion = pAppSettings.GetString(strProductName.c_str(), VERSION_ENTRY_ID);
+				strDownloadURL = pAppSettings.GetString(strProductName.c_str(), DOWNLOAD_ENTRY_ID);
+				strChecksum = pAppSettings.GetString(strProductName.c_str(), CHECKSUM_ENTRY_ID);
+				retVal = true;
 			}
-			else
+			catch (CAppSettingsException& pException)
 			{
-				// Report download failure
-				_com_error pError(hResult);
-				LPCTSTR lpszErrorMessage = pError.ErrorMessage();
+				// Handle XML parsing exceptions
+				const int nErrorLength = 0x100;
+				TCHAR lpszErrorMessage[nErrorLength] = { 0, };
+				pException.GetErrorMessage(lpszErrorMessage, nErrorLength);
 				ParentCallback(GENUP4WIN_ERROR, lpszErrorMessage, 0);
 			}
+		}
+		else
+		{
+			// Report download failure
+			_com_error pError(hResult);
+			LPCTSTR lpszErrorMessage = pError.ErrorMessage();
+			ParentCallback(GENUP4WIN_ERROR, lpszErrorMessage, 0);
 		}
 	}
 	return retVal;
@@ -583,6 +770,8 @@ bool ReadConfigFile(const std::wstring& strConfigURL, const std::wstring& strPro
 /**
  * @brief Checks for software updates by comparing the current version with the latest version from a configuration URL.
  *        If a new version is found, downloads and launches the update, reporting status via callback.
+ *        The temporary files are deleted again before this function returns, except for the installer that was started:
+ *        it must stay until the installation is done, so a later call of this library deletes it, as soon as it is no longer in use.
  * @param strFilePath Path to the local version info file.
  * @param strConfigURL URL to the remote configuration XML.
  * @param ParentCallback Callback function for status/error reporting.
@@ -611,94 +800,88 @@ bool CheckForUpdates(const std::wstring& strFilePath, const std::wstring& strCon
 			const bool bNewUpdateFound = (strLatestVersion.compare(pVersionInfo.GetProductVersionAsString()) != 0);
 			if (bNewUpdateFound)
 			{
-				TCHAR lpszTempPath[_MAX_PATH + 1] = { 0, };
-
-				// Get the system's temporary directory path
-				DWORD nLength = GetTempPath(_MAX_PATH, lpszTempPath);
-				if (nLength > 0)
+				// Reserve a unique temporary file name with the default installer extension (.msi). The installer is
+				// deleted again when this function returns, unless it was started: Windows Installer needs it then.
+				CTempDownloadFile pTempFile(DEFAULT_EXTENSION);
+				if (pTempFile.IsValid())
 				{
-					TCHAR lpszFilePath[_MAX_PATH + 1] = { 0, };
-
-					// Generate a unique temporary file name
-					nLength = GetTempFileName(lpszTempPath, L"GUP", 0, lpszFilePath);
-					if (nLength > 0)
+					// Report initial download status to the user (0% progress)
+					if (strStatusMessage.LoadString(IDS_DOWNLOADING))
 					{
-						// Change the extension from .tmp to the default installer extension
-						CString strFileName = lpszFilePath;
-						strFileName.Replace(_T(".tmp"), DEFAULT_EXTENSION);
+						ParentCallback(GENUP4WIN_INPROGRESS, std::wstring(strStatusMessage), 0);
+					}
 
-						// Report initial download status to the user (0% progress)
-						if (strStatusMessage.LoadString(IDS_DOWNLOADING))
+					// Create progress callback handler and download the update installer
+					// CDownloadCallback will receive progress notifications from URLDownloadToFile
+					CDownloadCallback pCallback(ParentCallback);
+					if ((hResult = URLDownloadToFile(nullptr, strDownloadURL.c_str(), pTempFile.GetFileName(), 0, &pCallback)) == S_OK)
+					{
+						// Verify the downloaded file's checksum if available
+						if (!strChecksum.empty())
 						{
-							ParentCallback(GENUP4WIN_INPROGRESS, std::wstring(strStatusMessage), 0);
-						}
+							std::wstring strDownloadedFileChecksum;
 
-						// Create progress callback handler and download the update installer
-						// CDownloadCallback will receive progress notifications from URLDownloadToFile
-						CDownloadCallback pCallback(ParentCallback);
-						if ((hResult = URLDownloadToFile(nullptr, strDownloadURL.c_str(), strFileName, 0, &pCallback)) == S_OK)
-						{
-							// Verify the downloaded file's checksum if available
-							if (!strChecksum.empty())
+							// Calculate the checksum of the downloaded file
+							if (GetChecksumFromFile(pTempFile.GetFileName().GetString(), strDownloadedFileChecksum))
 							{
-								std::wstring strDownloadedFileChecksum;
-
-								// Calculate the checksum of the downloaded file
-								if (GetChecksumFromFile(strFileName.GetString(), strDownloadedFileChecksum))
+								// Compare with the expected checksum
+								if (strDownloadedFileChecksum.compare(strChecksum) != 0)
 								{
-									// Compare with the expected checksum
-									if (strDownloadedFileChecksum.compare(strChecksum) != 0)
-									{
-										// Checksum mismatch - report error
-										if (strStatusMessage.LoadString(IDS_CHECKSUM_MISMATCH))
-										{
-											ParentCallback(GENUP4WIN_ERROR, std::wstring(strStatusMessage), 0);
-										}
-										::MessageBeep(MB_ICONERROR); // Alert the user with a beep
-										return false; // Checksum mismatch, do not proceed with the update
-									}
-								}
-								else
-								{
-									// Failed to calculate checksum - report error
-									if (strStatusMessage.LoadString(IDS_CHECKSUM_CALCULATION_FAILED))
+									// Checksum mismatch - report error
+									if (strStatusMessage.LoadString(IDS_CHECKSUM_MISMATCH))
 									{
 										ParentCallback(GENUP4WIN_ERROR, std::wstring(strStatusMessage), 0);
 									}
-									return false; // Failed to calculate checksum, do not proceed with the update
+									::MessageBeep(MB_ICONERROR); // Alert the user with a beep
+									return false; // Checksum mismatch, do not proceed with the update
 								}
 							}
-							::MessageBeep(MB_OK); // Alert the user with a beep that the download is complete
-
-							// Launch the downloaded update installer
-							SHELLEXECUTEINFO pShellExecuteInfo;
-							::ZeroMemory(&pShellExecuteInfo, sizeof(SHELLEXECUTEINFO));
-							pShellExecuteInfo.cbSize = sizeof(SHELLEXECUTEINFO);
-							pShellExecuteInfo.fMask = SEE_MASK_FLAG_DDEWAIT | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_DOENVSUBST;
-							pShellExecuteInfo.hwnd = nullptr;
-							pShellExecuteInfo.lpVerb = _T("open");
-							pShellExecuteInfo.lpFile = strFileName;
-							pShellExecuteInfo.lpParameters = nullptr;
-							pShellExecuteInfo.lpDirectory = nullptr;
-							pShellExecuteInfo.nShow = SW_SHOWNORMAL;
-
-							// Execute the installer
-							const bool bLaunched = ShellExecuteEx(&pShellExecuteInfo);
-
-							// Report the start of the installer as progress, but a failure to start it as an error
-							if (strStatusMessage.LoadString(bLaunched ? IDS_SUCCESS : IDS_FAILED))
+							else
 							{
-								ParentCallback(bLaunched ? GENUP4WIN_INPROGRESS : GENUP4WIN_ERROR, std::wstring(strStatusMessage), 0);
+								// Failed to calculate checksum - report error
+								if (strStatusMessage.LoadString(IDS_CHECKSUM_CALCULATION_FAILED))
+								{
+									ParentCallback(GENUP4WIN_ERROR, std::wstring(strStatusMessage), 0);
+								}
+								return false; // Failed to calculate checksum, do not proceed with the update
 							}
-							retVal = bLaunched; // An update only counts when the installer was actually started
 						}
-						else
+						::MessageBeep(MB_OK); // Alert the user with a beep that the download is complete
+
+						// Launch the downloaded update installer
+						SHELLEXECUTEINFO pShellExecuteInfo;
+						::ZeroMemory(&pShellExecuteInfo, sizeof(SHELLEXECUTEINFO));
+						pShellExecuteInfo.cbSize = sizeof(SHELLEXECUTEINFO);
+						pShellExecuteInfo.fMask = SEE_MASK_FLAG_DDEWAIT | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_DOENVSUBST;
+						pShellExecuteInfo.hwnd = nullptr;
+						pShellExecuteInfo.lpVerb = _T("open");
+						pShellExecuteInfo.lpFile = pTempFile.GetFileName();
+						pShellExecuteInfo.lpParameters = nullptr;
+						pShellExecuteInfo.lpDirectory = nullptr;
+						pShellExecuteInfo.nShow = SW_SHOWNORMAL;
+
+						// Execute the installer
+						const bool bLaunched = ShellExecuteEx(&pShellExecuteInfo);
+
+						// Report the start of the installer as progress, but a failure to start it as an error
+						if (strStatusMessage.LoadString(bLaunched ? IDS_SUCCESS : IDS_FAILED))
 						{
-							// Report download failure
-							_com_error pError(hResult);
-							LPCTSTR lpszErrorMessage = pError.ErrorMessage();
-							ParentCallback(GENUP4WIN_ERROR, lpszErrorMessage, 0);
+							ParentCallback(bLaunched ? GENUP4WIN_INPROGRESS : GENUP4WIN_ERROR, std::wstring(strStatusMessage), 0);
 						}
+						retVal = bLaunched; // An update only counts when the installer was actually started
+						if (bLaunched)
+						{
+							// The program has to quit now, and the installer needs its file until the installation is done.
+							// It is deleted by a later run, as soon as it is no longer in use.
+							pTempFile.KeepDownload();
+						}
+					}
+					else
+					{
+						// Report download failure
+						_com_error pError(hResult);
+						LPCTSTR lpszErrorMessage = pError.ErrorMessage();
+						ParentCallback(GENUP4WIN_ERROR, lpszErrorMessage, 0);
 					}
 				}
 			}

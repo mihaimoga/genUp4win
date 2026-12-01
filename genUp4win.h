@@ -76,7 +76,7 @@ GENUP4WIN bool WriteConfigFile(const std::wstring& strFilePath, const std::wstri
 
 /**
  * @brief Downloads a configuration XML file from a URL, parses it for the latest version and download URL,
- *        and reports status via callback.
+ *        and reports status via callback. The downloaded file is temporary and deleted again before this function returns.
  * @param strConfigURL The URL to download the configuration file from.
  * @param strProductName The product name to look up in the XML.
  * @param strLatestVersion Output: receives the latest version string.
@@ -88,6 +88,8 @@ GENUP4WIN bool ReadConfigFile(const std::wstring& strConfigURL, const std::wstri
 /**
  * @brief Checks for software updates by comparing the current version with the latest version from a configuration URL.
  *        If a new version is found, downloads and launches the update, reporting status via callback.
+ *        The temporary files are deleted again before this function returns, except for the installer that was started:
+ *        it must stay until the installation is done, so a later call of this library deletes it, as soon as it is no longer in use.
  * @param strFilePath Path to the local version info file.
  * @param strConfigURL URL to the remote configuration XML.
  * @param callback Optional callback function for status/error reporting (default: StatusCallback).
