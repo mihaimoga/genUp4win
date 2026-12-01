@@ -271,11 +271,12 @@ If your installer is an **exe** instead of an **msi**, change `DEFAULT_EXTENSION
 **Requirements**
 - Windows, with Visual Studio 2026 and the *Desktop development with C++* workload. The projects use the `v145` platform toolset and compile as C++23 (`/std:c++latest`).
 - The *C++ ATL for latest build tools* component, because the code uses `atlstr.h`.
+- For the `ARM64` platform, also the *MSVC Build Tools for ARM64/ARM64EC (Latest)* and *C++ ATL for ARM64/ARM64EC (Latest MSVC)* components.
 - The Windows SDK.
 
 **Build**
 1. Open `genUp4win.sln`.
-2. Select a configuration (`Debug` or `Release`) and a platform (`x64` or `x86`).
+2. Select a configuration (`Debug` or `Release`) and a platform (`x64`, `x86` or `ARM64`).
 3. Choose **Build > Build Solution**.
 
 Or, from a *Developer Command Prompt*:
@@ -283,7 +284,7 @@ Or, from a *Developer Command Prompt*:
 msbuild genUp4win.sln /p:Configuration=Debug /p:Platform=x64
 ```
 
-In the solution folder, `genUp4win.dll`, `genUp4win.lib` and `DemoApp.exe` are written to `x64\Debug\` or `x64\Release\` for the `x64` platform, and to `Debug\` or `Release\` for `x86`.
+In the solution folder, `genUp4win.dll`, `genUp4win.lib` and `DemoApp.exe` are written to `x64\Debug\` or `x64\Release\` for the `x64` platform, to `ARM64\Debug\` or `ARM64\Release\` for `ARM64`, and to `Debug\` or `Release\` for `x86`.
 
 `DemoApp` links to the library through a `#pragma comment(lib, ...)` that points to the output folder of the library, for example `../x64/Debug/genUp4win.lib`. The `genUp4win` project must therefore be built first; the solution takes care of that.
 
