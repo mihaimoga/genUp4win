@@ -43,11 +43,12 @@ typedef enum {
 
 /**
  * @brief Default status callback function. Outputs the status message to the debug output.
+ *        It is exported by the library, so this header needs no Windows headers and can be included from any source file.
  * @param status Status code (see GENUP4WIN_STATUS).
  * @param strMessage Status message.
  * @param nProgress Progress percentage (0-100).
  */
-void StatusCallback(int status, const std::wstring& strMessage, const int& nProgress) { UNREFERENCED_PARAMETER(status); OutputDebugString(strMessage.c_str()); UNREFERENCED_PARAMETER(nProgress); };
+GENUP4WIN void StatusCallback(int status, const std::wstring& strMessage, const int& nProgress);
 
 /**
  * @brief Callback function type for reporting status and messages.

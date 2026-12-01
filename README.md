@@ -161,7 +161,7 @@ typedef std::function<void(int, const std::wstring& strMessage, const int& nProg
 
 - The callback is called **synchronously, on the thread that called the library**, download progress included. Keep it short, and do not touch the user interface of another thread directly from it: post a message instead (see the example below).
 - If Windows cannot start the installer, the library reports *Installation failed! Please try again later!* with the status `GENUP4WIN_ERROR`, and `CheckForUpdates` returns `false`.
-- `StatusCallback` is the default callback. It only writes the message to the debugger output (`OutputDebugString`), so use your own callback to show messages to your users.
+- `StatusCallback` is the default callback. Like the functions below, it is exported from the DLL. It only writes the message to the debugger output (`OutputDebugString`), so use your own callback to show messages to your users.
 
 ### CheckForUpdates
 ```cpp
@@ -206,15 +206,14 @@ Returns the path where `WriteConfigFile` writes the configuration file, which is
 
 ## Integrating genUp4win into your application
 1. **Build the library** with the same toolset and configuration as your program (Debug with Debug, Release with Release, `x64` with `x64`). `std::wstring` and `std::function` objects cross the DLL boundary, so the C++ runtime settings must match.
-2. **Add the library to your project:** put `genUp4win.h` on the include path, add `genUp4win.lib` to the linker input and ship `genUp4win.dll` next to your executable. You do not need to define `GENUP4WIN_EXPORTS`: it is only used when the DLL itself is built.
-3. **Include the header from one source file only, after `<windows.h>`.** The header is not self-contained, and it defines the default `StatusCallback` function itself.
-4. **Give your executable a version resource** with the `ProductName` and `ProductVersion` strings (see [step 1](#step-1-describe-your-product)).
-5. **Call `CheckForUpdates` on a worker thread,** passing the path of your own executable (not the DLL) and the URL of your configuration file.
-6. **Quit your program when it returns `true`,** so that the installer can replace its files.
+2. **Add the library to your project:** put `genUp4win.h` on the include path, add `genUp4win.lib` to the linker input and ship `genUp4win.dll` next to your executable. You do not need to define `GENUP4WIN_EXPORTS`: it is only used when the DLL itself is built. The header needs nothing but the C++ standard library: include it wherever you need it, in as many source files as you like, with or without `<windows.h>` before it.
+3. **Give your executable a version resource** with the `ProductName` and `ProductVersion` strings (see [step 1](#step-1-describe-your-product)).
+4. **Call `CheckForUpdates` on a worker thread,** passing the path of your own executable (not the DLL) and the URL of your configuration file.
+5. **Quit your program when it returns `true`,** so that the installer can replace its files.
 
 The following example runs the check on a worker thread and forwards the messages to the main window:
 ```cpp
-#include <windows.h>    // must come before genUp4win.h
+#include <windows.h>
 #include <memory>
 #include "genUp4win.h"
 
@@ -338,7 +337,6 @@ To report a vulnerability, follow [SECURITY.md](SECURITY.md): do not open a publ
 - **The functions block.** They return only when they have finished, download included, and they call your callback on the calling thread. Use a worker thread in programs with a user interface.
 - **COM must not be multithreaded on the calling thread.** The functions call `CoInitialize` (apartment-threaded) and never `CoUninitialize`. A thread that has already initialized COM as multithreaded fails with `Cannot change thread mode after it is set.`
 - **The installer that was started stays in the temporary folder for a while.** The library deletes its temporary files (the `GUP*.tmp` placeholders and the downloaded `GUP*.xml` and `GUP*.msi` files) as soon as it has used them, also when an error occurs. The one exception is the installer that `CheckForUpdates` has started: your program has to quit, and Windows Installer still needs that file. The next call of any function of the library deletes it, together with the files that older versions left behind, once it is no longer in use and has not been touched for about an hour. Only files named like `GUP` and up to four hexadecimal digits, with the extension `.tmp` (empty), `.xml` or `.msi`, are ever considered. The configuration file that `WriteConfigFile` writes to your user profile folder is not a temporary file, so the library leaves it alone.
-- **The header must be included once.** `genUp4win.h` needs `<windows.h>` before it, and it defines `StatusCallback` in the header itself: including it from two source files of the same program gives a duplicate symbol error.
 
 ## Troubleshooting
 Messages are quoted in English. The messages of the library itself (such as *Connecting...* or *SHA256 checksum mismatch!*) follow the interface language of the user, and texts that come from Windows or from the XML parser may be shown in the language of the system.
@@ -354,8 +352,7 @@ Messages are quoted in English. The messages of the library itself (such as *Con
 | `Cannot change thread mode after it is set.` | The calling thread initialized COM as multithreaded. Call the function from a thread that did not, for example one created with `CreateThread`. |
 | `WriteConfigFile` returns `true`, but `<Checksum>` is missing or belongs to an older release | The installer could not be downloaded from the URL. Fix the URL, make sure that the installer is uploaded, and run `WriteConfigFile` again. |
 | No messages are visible | The default callback only writes to the debugger output. Pass your own callback, or watch the Visual Studio *Output* window or DebugView. |
-| Compile error `C3861` for `UNREFERENCED_PARAMETER` or `OutputDebugString` | Include `<windows.h>` before `genUp4win.h`. |
-| Link error `LNK2005`: `StatusCallback` is already defined | `genUp4win.h` is included from more than one source file of your program. Include it from one source file only. |
+| Link error `LNK2019` for `StatusCallback`, or *The procedure entry point ... could not be located* when the program starts | `genUp4win.h` declares `StatusCallback` as an export of the DLL, so an older `genUp4win.lib` or `genUp4win.dll` does not provide it. Use the header, the import library and the DLL of the same build, and rebuild your program after you update them. |
 | Crashes, or errors about mismatched runtime settings | Build your program with the same toolset and configuration as the DLL. |
 
 ## Third-party components and license
