@@ -586,7 +586,7 @@ bool ReadConfigFile(const std::wstring& strConfigURL, const std::wstring& strPro
  * @param strFilePath Path to the local version info file.
  * @param strConfigURL URL to the remote configuration XML.
  * @param ParentCallback Callback function for status/error reporting.
- * @return true if an update was found and download was successful, false otherwise.
+ * @return true if an update was found, downloaded and its installer was started, false otherwise.
  */
 bool CheckForUpdates(const std::wstring& strFilePath, const std::wstring& strConfigURL, fnCallback ParentCallback)
 {
@@ -672,6 +672,7 @@ bool CheckForUpdates(const std::wstring& strFilePath, const std::wstring& strCon
 
 							// Launch the downloaded update installer
 							SHELLEXECUTEINFO pShellExecuteInfo;
+							::ZeroMemory(&pShellExecuteInfo, sizeof(SHELLEXECUTEINFO));
 							pShellExecuteInfo.cbSize = sizeof(SHELLEXECUTEINFO);
 							pShellExecuteInfo.fMask = SEE_MASK_FLAG_DDEWAIT | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_DOENVSUBST;
 							pShellExecuteInfo.hwnd = nullptr;
@@ -682,14 +683,14 @@ bool CheckForUpdates(const std::wstring& strFilePath, const std::wstring& strCon
 							pShellExecuteInfo.nShow = SW_SHOWNORMAL;
 
 							// Execute the installer
-							const bool bLauched = ShellExecuteEx(&pShellExecuteInfo);
+							const bool bLaunched = ShellExecuteEx(&pShellExecuteInfo);
 
-							// Report success or failure status
-							if (strStatusMessage.LoadString(bLauched ? IDS_SUCCESS : IDS_FAILED))
+							// Report the start of the installer as progress, but a failure to start it as an error
+							if (strStatusMessage.LoadString(bLaunched ? IDS_SUCCESS : IDS_FAILED))
 							{
-								ParentCallback(GENUP4WIN_INPROGRESS, std::wstring(strStatusMessage), 0);
+								ParentCallback(bLaunched ? GENUP4WIN_INPROGRESS : GENUP4WIN_ERROR, std::wstring(strStatusMessage), 0);
 							}
-							retVal = true; // Download was successful
+							retVal = bLaunched; // An update only counts when the installer was actually started
 						}
 						else
 						{

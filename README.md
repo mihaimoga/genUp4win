@@ -119,7 +119,7 @@ Web Server ->> PC(Client): Download Installation file
 3. Compares the published `Version` with the local `ProductVersion`. If they are the same, it stops and returns `false`.
 4. Downloads the installer to a temporary file and reports the progress through the callback.
 5. Calculates the SHA-256 checksum of the downloaded file and compares it with the published one (unless the published checksum is empty). If they differ, it reports an error, plays the system error sound and returns `false` without running anything.
-6. Runs the downloaded installer (by default an **msi**, see [Known limitations](#known-limitations)) through the Windows shell and returns `true`.
+6. Runs the downloaded installer (by default an **msi**, see [Known limitations](#known-limitations)) through the Windows shell and returns `true`. If Windows cannot start it, it reports an error and returns `false`.
 
 ## The configuration file
 The configuration file is the XML file, hosted on your web server, that describes the latest release of your product. `WriteConfigFile` creates it and `CheckForUpdates` reads it. The example in [step 2](#step-2-generate-the-configuration-file) shows its structure: a root `<xml>` element that contains one section named after your **Product Name**.
@@ -157,10 +157,10 @@ typedef std::function<void(int, const std::wstring& strMessage, const int& nProg
 |--------------------|-------|---------|
 | `GENUP4WIN_ERROR` | `-1` | The operation failed or was stopped. `strMessage` tells why. |
 | `GENUP4WIN_OK` | `0` | Defined, but never reported by the library. |
-| `GENUP4WIN_INPROGRESS` | `1` | Progress: *Connecting...*, *Downloading...* (with the percentage) and the outcome of starting the installer. |
+| `GENUP4WIN_INPROGRESS` | `1` | Progress: *Connecting...*, *Downloading...* (with the percentage) and the confirmation that the installer was started. |
 
 - The callback is called **synchronously, on the thread that called the library**, download progress included. Keep it short, and do not touch the user interface of another thread directly from it: post a message instead (see the example below).
-- If Windows cannot start the installer, the library reports *Installation failed! Please try again later!* with the status `GENUP4WIN_INPROGRESS` (not `GENUP4WIN_ERROR`), and `CheckForUpdates` still returns `true`.
+- If Windows cannot start the installer, the library reports *Installation failed! Please try again later!* with the status `GENUP4WIN_ERROR`, and `CheckForUpdates` returns `false`.
 - `StatusCallback` is the default callback. It only writes the message to the debugger output (`OutputDebugString`), so use your own callback to show messages to your users.
 
 ### CheckForUpdates
@@ -337,7 +337,6 @@ To report a vulnerability, follow [SECURITY.md](SECURITY.md): do not open a publ
 - **The installer is saved as an msi.** The downloaded installer gets the extension defined by `DEFAULT_EXTENSION` in `pch.h` (`.msi`), whatever the download URL ends with. See [Integrating genUp4win into your application](#integrating-genup4win-into-your-application) for **exe** installers.
 - **The functions block.** They return only when they have finished, download included, and they call your callback on the calling thread. Use a worker thread in programs with a user interface.
 - **COM must not be multithreaded on the calling thread.** The functions call `CoInitialize` (apartment-threaded) and never `CoUninitialize`. A thread that has already initialized COM as multithreaded fails with `Cannot change thread mode after it is set.`
-- **A failure to start the installer is not an error.** It is reported as a progress message, and `CheckForUpdates` still returns `true`.
 - **Temporary files are not deleted.** The downloaded configuration file and installer (including the copy that `WriteConfigFile` downloads to calculate the checksum) stay in the temporary folder as `GUP*.xml` and `GUP*.msi` files, next to the `GUP*.tmp` placeholders. Delete them yourself if that matters to you.
 - **The header must be included once.** `genUp4win.h` needs `<windows.h>` before it, and it defines `StatusCallback` in the header itself: including it from two source files of the same program gives a duplicate symbol error.
 
@@ -350,6 +349,7 @@ Messages are quoted in English. The messages of the library itself (such as *Con
 | `Element not found.` | The configuration file has no section named after your **Product Name**, or the section lacks one of `Version`, `Download` and `Checksum`. |
 | `The system cannot locate the resource specified.` (or another Windows error text) | The URL could not be downloaded. Check the address and the connection, and make sure that the file is uploaded. |
 | `SHA256 checksum mismatch!` | The downloaded installer is not the one that the checksum was calculated for, or the published checksum is not in lowercase. Upload the final installer first, then generate the configuration file again. |
+| `Installation failed! Please try again later!` | The installer was downloaded and verified, but Windows could not start it: for example, the user cancelled the elevation prompt, or security software or a policy blocked the file. `CheckForUpdates` returns `false` (the message is reported with the status `GENUP4WIN_ERROR`), so your program keeps running. |
 | `This name may not contain the ' ' character` or `This name may not begin with the '9' character` | The **Product Name** is not a valid XML element name. Remove the spaces and any leading digit. |
 | `Cannot change thread mode after it is set.` | The calling thread initialized COM as multithreaded. Call the function from a thread that did not, for example one created with `CreateThread`. |
 | `WriteConfigFile` returns `true`, but `<Checksum>` is missing or belongs to an older release | The installer could not be downloaded from the URL. Fix the URL, make sure that the installer is uploaded, and run `WriteConfigFile` again. |

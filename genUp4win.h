@@ -91,7 +91,7 @@ GENUP4WIN bool ReadConfigFile(const std::wstring& strConfigURL, const std::wstri
  * @param strFilePath Path to the local version info file.
  * @param strConfigURL URL to the remote configuration XML.
  * @param callback Optional callback function for status/error reporting (default: StatusCallback).
- * @return true if an update was found and download was successful, false otherwise.
+ * @return true if an update was found, downloaded and its installer was started, false otherwise.
  */
 GENUP4WIN bool CheckForUpdates(const std::wstring& strFilePath, const std::wstring& strConfigURL, fnCallback callback = StatusCallback);
 
