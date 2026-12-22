@@ -356,7 +356,7 @@ Messages are quoted in English. The messages of the library itself (such as *Con
 | Crashes, or errors about mismatched runtime settings | Build your program with the same toolset and configuration as the DLL. |
 
 ## Third-party components and license
-*genUp4win* is released under the [MIT License](LICENSE), copyright (c) 2024-2026 Stefan-Mihai MOGA.
+*genUp4win* is released under the [MIT License](LICENSE), copyright (c) 2024-2027 Stefan-Mihai MOGA.
 
 It includes the following third-party source files, which keep their own terms:
 
